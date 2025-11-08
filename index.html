@@ -1,0 +1,1227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        margin: 1.5rem;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        background: #ffffff;
+        color: #111111;
+      }
+
+      button,
+      input {
+        font-family: inherit;
+      }
+
+      mark {
+        background: #fff1a6;
+      }
+
+      pre {
+        font-family: inherit;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p><strong>PX4 params explainer</strong></p>
+        <p>Download any .params file, then load it here for a plain-text explanation of each PX4 setting.</p>
+      </header>
+
+      <div id="dropzone">
+        <input type="file" id="file-input" hidden accept=".params,.txt" />
+        <button type="button" id="picker-btn">Choose file</button>
+        <p id="file-status">No file loaded.</p>
+      </div>
+
+      <details id="raw-details" hidden>
+        <summary>Raw .params contents</summary>
+        <pre id="raw-preview"></pre>
+      </details>
+
+      <section>
+        <p><strong>Explainer</strong></p>
+        <p id="result-status">Select a file to see details.</p>
+        <div id="results"></div>
+      </section>
+    </main>
+
+    <script>
+      const SECTION_DEFS = [
+        {
+          id: "rtl-corridor",
+          title: "Return-To-Launch Corridor & Approach",
+          intro:
+            "These tunables keep RTL climbs and descents bounded so the return leg follows a predictable corridor.",
+          params: [
+            {
+              name: "RTL_MAX_ALT",
+              label: "RTL_MAX_ALT — corridor ceiling",
+              describe: (entry) => {
+                const ceiling = displayEntry(entry, { unit: "m" });
+                return `${ceiling} AGL is the current upper bound. Any RTL initiated above it descends to that level before translating home. Raising this ceiling gives more terrain clearance.`;
+              },
+            },
+            {
+              name: "RTL_RETURN_ALT",
+              label: "RTL_RETURN_ALT — corridor floor",
+              describe: (entry) => {
+                const floor = displayEntry(entry, { unit: "m" });
+                return `${floor} AGL is the minimum return height. RTL initiated below it climbs before moving laterally.`;
+              },
+            },
+            {
+              name: "RTL_DESCEND_ALT",
+              label: "RTL_DESCEND_ALT — handoff to Land",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "m" });
+                return `Once the vehicle is directly above Home and reaches ${threshold} AGL, RTL yields to Land mode. Lower numbers reduce hover time while higher values make the final descent start earlier for extra buffer.`;
+              },
+            },
+            {
+              name: "RTL_LAND_DELAY",
+              label: "RTL_LAND_DELAY — hover pause",
+              describe: (entry) => {
+                const delay = displayEntry(entry, { unit: "s" });
+                return `${delay} keeps the hover pause disabled so the aircraft immediately lands once over Home.`;
+              },
+            },
+            {
+              name: "RTL_MIN_DIST",
+              label: "RTL_MIN_DIST — direct home trigger",
+              describe: (entry) => {
+                const distance = displayEntry(entry, { unit: "m" });
+                return `Within ${distance} of Home, RTL skips the climb or loiter pattern and lands straight away.`;
+              },
+            },
+            {
+              name: "RTL_LOITER_RAD",
+              label: "RTL_LOITER_RAD — overhead circle",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} defines the loiter ring while the aircraft aligns over Home.`;
+              },
+            },
+            {
+              name: "RTL_TYPE",
+              label: "RTL_TYPE — preferred landing source",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Value ${current} tells PX4 to honor mission or rally landing points before falling back to Home.`;
+              },
+            },
+            {
+              name: "RTL_PLD_MD",
+              label: "RTL_PLD_MD — precision landing mode",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Mode ${current} keeps precision landing off.`;
+              },
+            },
+            {
+              name: "RTL_APPR_FORCE",
+              label: "RTL_APPR_FORCE — forced approach",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Setting ${current} lets PX4 skip the approach pattern when it is already within the loiter radius.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "battery",
+          title: "Battery & Smart RTL Triggers",
+          intro:
+            "These parameters justify our battery reserve claims and describe when autonomous RTL/Land actions fire.",
+          params: [
+            {
+              name: "BAT_LOW_THR",
+              label: "BAT_LOW_THR — warning threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { percent: true, decimals: 1 });
+                return `${threshold} remaining capacity generates the first warning only.`;
+              },
+            },
+            {
+              name: "BAT_CRIT_THR",
+              label: "BAT_CRIT_THR — critical threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { percent: true, decimals: 1 });
+                return `${threshold} is the point where RTL becomes mandatory under default PX4 behavior.`;
+              },
+            },
+            {
+              name: "BAT_EMERGEN_THR",
+              label: "BAT_EMERGEN_THR — emergency threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { percent: true, decimals: 1 });
+                return `${threshold} forces an immediate land regardless of mission progress.`;
+              },
+            },
+            {
+              name: "BAT_AVRG_CURRENT",
+              label: "BAT_AVRG_CURRENT — planning draw",
+              describe: (entry) => {
+                const draw = displayEntry(entry, { unit: "A" });
+                return `${draw} is the assumed cruise draw for time-to-land math. Increasing it tightens the estimator while lowering it lengthens allowable missions before Smart RTL triggers.`;
+              },
+            },
+            {
+              name: "BAT1_CAPACITY",
+              label: "BAT1_CAPACITY — pack size",
+              describe: (entry) => {
+                const capacity = displayEntry(entry, { unit: "mAh" });
+                return `${capacity} keeps auto-learn enabled.`;
+              },
+            },
+            {
+              name: "BAT1_N_CELLS",
+              label: "BAT1_N_CELLS — cell count",
+              describe: (entry) => {
+                const cells = displayEntry(entry, { unit: "S" });
+                return `${cells} defines the voltage thresholds per cell.`;
+              },
+            },
+            {
+              name: "COM_LOW_BAT_ACT",
+              label: "COM_LOW_BAT_ACT — warning action",
+              describe: (entry) => {
+                const action = failsafeActionLabel(entry.value);
+                const current = displayEntry(entry);
+                return `Value ${current} means the low and critical thresholds are informational only. Selecting a more assertive mode would command RTL, land, or terminate when the thresholds are crossed.`;
+              },
+            },
+            {
+              name: "COM_FLTT_LOW_ACT",
+              label: "COM_FLTT_LOW_ACT — Smart RTL action",
+              describe: (entry) => {
+                const action = failsafeActionLabel(entry.value, "return-to-launch");
+                const current = displayEntry(entry);
+                return `When time-to-home is nearly exhausted, this ${current} (${action}) command is issued automatically. Choosing a return-oriented mode sends the aircraft home while the most aggressive modes terminate.`;
+              },
+            },
+            {
+              name: "RTL_TIME_FACTOR",
+              label: "RTL_TIME_FACTOR — time scaling",
+              describe: (entry) => {
+                const factor = displayEntry(entry);
+                return `${factor} inflates the computed RTL travel time so the estimator carries margin. Increasing the factor creates more headroom while reducing it reclaims endurance at the cost of tighter reserves.`;
+              },
+            },
+            {
+              name: "RTL_TIME_MARGIN",
+              label: "RTL_TIME_MARGIN — static buffer",
+              describe: (entry) => {
+                const margin = displayEntry(entry, { unit: "s" });
+                return `${margin} is added outright to the return estimate.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "communications-termination",
+          title: "Communication, Kill & Termination Logic",
+          intro:
+            "Shows how long the vehicle tolerates loss of command links, what actions follow, and how kill/termination paths are configured.",
+          params: [
+            {
+              name: "COM_DL_LOSS_T",
+              label: "COM_DL_LOSS_T — datalink timeout",
+              describe: (entry) => {
+                const timeout = displayEntry(entry, { unit: "s" });
+                return `${timeout} without uplink traffic triggers the datalink failsafe.`;
+              },
+            },
+            {
+              name: "NAV_DLL_ACT",
+              label: "NAV_DLL_ACT — datalink action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "return-to-launch");
+                return `Mode ${current} instructs PX4 to ${action} once the timeout expires. More conservative modes land in place or terminate immediately.`;
+              },
+            },
+            {
+              name: "COM_FAIL_ACT_T",
+              label: "COM_FAIL_ACT_T — grace period",
+              describe: (entry) => {
+                const delay = displayEntry(entry, { unit: "s" });
+                return `${delay} separates the trigger from the action, giving the operator a recovery window. Removing the buffer reacts immediately while extending it offers more time to re-link.`;
+              },
+            },
+            {
+              name: "COM_RC_LOSS_T",
+              label: "COM_RC_LOSS_T — RC timeout",
+              describe: (entry) => {
+                const timeout = displayEntry(entry, { unit: "s" });
+                return `${timeout} without RC updates declares an RC-loss event.`;
+              },
+            },
+            {
+              name: "NAV_RCL_ACT",
+              label: "NAV_RCL_ACT — RC loss action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "return-to-launch");
+                return `Mode ${current} mirrors the datalink strategy by commanding ${action}.`;
+              },
+            },
+            {
+              name: "COM_POSCTL_NAVL",
+              label: "COM_POSCTL_NAVL — GPS-loss assumption",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Value ${current} assumes a manual pilot remains available, so GPS loss downgrades to Altitude or Stabilized mode instead of auto-landing.`;
+              },
+            },
+            {
+              name: "COM_KILL_DISARM",
+              label: "COM_KILL_DISARM — kill switch delay",
+              describe: (entry) => {
+                const delay = displayEntry(entry, { unit: "s" });
+                return `${delay} holds the kill switch requirement by defining how long the switch must stay active to force disarm.`;
+              },
+            },
+            {
+              name: "CBRK_FLIGHTTERM",
+              label: "CBRK_FLIGHTTERM — termination circuit breaker",
+              describe: (entry) => {
+                const breaker = displayEntry(entry);
+                return `${breaker} disables PX4’s built-in flight termination. Resetting this breaker re-enables hard-terminate commands for operations that demand it.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "airspace",
+          title: "Airspace Boundaries & ADS-B Failsafes",
+          intro:
+            "Defines what happens when the vehicle leaves its allowed volume or when ADS-B detects intruders.",
+          params: [
+            {
+              name: "GF_ACTION",
+              label: "GF_ACTION — geofence breach action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "return-to-launch");
+                return `Action ${current} commands ${action} whenever a fence is breached. Less strict modes only warn while the strictest mode terminates in place.`;
+              },
+            },
+            {
+              name: "GF_PREDICT",
+              label: "GF_PREDICT — predictive fence",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `A value of ${current} keeps predictive geofencing off, so only actual breaches trigger actions.`;
+              },
+            },
+            {
+              name: "GF_SOURCE",
+              label: "GF_SOURCE — position source",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Source ${current} uses PX4’s global position estimator, which blends GPS and barometer.`;
+              },
+            },
+            {
+              name: "GF_MAX_HOR_DIST",
+              label: "GF_MAX_HOR_DIST — horizontal radius",
+              describe: (entry) => {
+                const meters = Number(entry.value);
+                const current = displayEntry(entry, { unit: "m" });
+                if (meters <= 0) {
+                  return `${current} keeps the horizontal radius disabled so PX4 imposes no fixed Home offset. Mission planning tools or custom polygons provide the limit instead, and entering a value here embeds that radius directly in firmware.`;
+                }
+                return `${current} bounds the maximum lateral range. Increasing it permits larger boxes while decreasing it tightens containment.`;
+              },
+            },
+            {
+              name: "GF_MAX_VER_DIST",
+              label: "GF_MAX_VER_DIST — vertical span",
+              describe: (entry) => {
+                const meters = Number(entry.value);
+                const current = displayEntry(entry, { unit: "m" });
+                if (meters <= 0) {
+                  return `${current} disables the vertical fence so altitude is governed by mission planning alone. Entering a value codifies a firm ceiling inside PX4.`;
+                }
+                return `${current} is the highest allowable climb before GF_ACTION triggers. Lower values keep the aircraft closer to launch altitude while higher values unlock taller stacks.`;
+              },
+            },
+            {
+              name: "NAV_TRAFF_AVOID",
+              label: "NAV_TRAFF_AVOID — ADS-B action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "return-to-launch");
+                return `Mode ${current} commands ${action} when an intruder enters the puck. Other modes issue warnings only or escalate to land or terminate instead of RTL.`;
+              },
+            },
+            {
+              name: "NAV_TRAFF_A_HOR",
+              label: "NAV_TRAFF_A_HOR — puck radius",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} defines the lateral ADS-B buffer. Combined with NAV_TRAFF_A_VER it forms the hockey puck. Shrinking the radius reduces nuisance RTLs but also reduces collision margin.`;
+              },
+            },
+            {
+              name: "NAV_TRAFF_A_VER",
+              label: "NAV_TRAFF_A_VER — puck height",
+              describe: (entry) => {
+                const height = displayEntry(entry, { unit: "m" });
+                return `${height} above and below the vehicle sets the vertical protected column.`;
+              },
+            },
+            {
+              name: "NAV_TRAFF_COLL_T",
+              label: "NAV_TRAFF_COLL_T — collision time threshold",
+              describe: (entry) => {
+                const time = displayEntry(entry, { unit: "s" });
+                return `${time} is the latest acceptable time-to-conflict.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "mission-abort",
+          title: "Mission Execution & Abort Logic",
+          intro:
+            "Covers waypoint acceptance, mission abort triggers, and how PX4 transitions between mission phases.",
+          params: [
+            {
+              name: "MIS_TAKEOFF_ALT",
+              label: "MIS_TAKEOFF_ALT — auto takeoff climb",
+              describe: (entry) => {
+                const altitude = displayEntry(entry, { unit: "m" });
+                return `${altitude} AGL is the automatic climb before holding for the next command.`;
+              },
+            },
+            {
+              name: "MPC_TKO_SPEED",
+              label: "MPC_TKO_SPEED — takeoff climb rate",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "m/s" });
+                return `${rate} governs how quickly the vehicle climbs during auto takeoff.`;
+              },
+            },
+            {
+              name: "MPC_TKO_RAMP_T",
+              label: "MPC_TKO_RAMP_T — spool-up time",
+              describe: (entry) => {
+                const time = displayEntry(entry, { unit: "s" });
+                return `${time} smooths the throttle ramp when arming.`;
+              },
+            },
+            {
+              name: "MIS_DIST_1WP",
+              label: "MIS_DIST_1WP — first waypoint radius",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} lets the mission auto-accept the first waypoint once the aircraft is within that distance.`;
+              },
+            },
+            {
+              name: "MIS_TKO_LAND_REQ",
+              label: "MIS_TKO_LAND_REQ — takeoff/land requirement",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Setting ${current} keeps takeoff and land items optional in missions. Enforcing the requirement would prevent takeoff if those commands are missing.`;
+              },
+            },
+            {
+              name: "MIS_LND_ABRT_ALT",
+              label: "MIS_LND_ABRT_ALT — go-around altitude",
+              describe: (entry) => {
+                const altitude = displayEntry(entry, { unit: "m" });
+                return `${altitude} is where an auto land abort will climb before re-entering hold.`;
+              },
+            },
+            {
+              name: "MIS_COMMAND_TOUT",
+              label: "MIS_COMMAND_TOUT — mission command timeout",
+              describe: (entry) => {
+                const timeout = displayEntry(entry, { unit: "s" });
+                return `${timeout} keeps the timeout disabled so commands never expire.`;
+              },
+            },
+            {
+              name: "MIS_YAW_ERR",
+              label: "MIS_YAW_ERR — yaw acceptance",
+              describe: (entry) => {
+                const tolerance = displayEntry(entry, { unit: "°" });
+                return `${tolerance} must be met before advancing to the next waypoint.`;
+              },
+            },
+            {
+              name: "MIS_YAW_TMT",
+              label: "MIS_YAW_TMT — yaw timeout",
+              describe: (entry) => {
+                const timeout = displayEntry(entry, { unit: "s" });
+                return `${timeout} disables the timeout.`;
+              },
+            },
+            {
+              name: "NAV_ACC_RAD",
+              label: "NAV_ACC_RAD — waypoint acceptance radius",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} is the horizontal acceptance radius for mission items.`;
+              },
+            },
+            {
+              name: "NAV_LOITER_RAD",
+              label: "NAV_LOITER_RAD — loiter radius",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} defines standard loiter orbits.`;
+              },
+            },
+            {
+              name: "NAV_MC_ALT_RAD",
+              label: "NAV_MC_ALT_RAD — vertical acceptance",
+              describe: (entry) => {
+                const radius = displayEntry(entry, { unit: "m" });
+                return `${radius} is the allowable vertical error before a waypoint is considered achieved.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "landing-ground",
+          title: "Landing, Descent & Ground Safety",
+          intro:
+            "Explains the staged landing slope, final crawl, and automatic disarm/arming inhibition timers.",
+          params: [
+            {
+              name: "MPC_LAND_ALT1",
+              label: "MPC_LAND_ALT1 — slope start",
+              describe: (entry) => {
+                const altitude = displayEntry(entry, { unit: "m" });
+                return `${altitude} AGL is where the landing slope begins.`;
+              },
+            },
+            {
+              name: "MPC_LAND_ALT2",
+              label: "MPC_LAND_ALT2 — slope midpoint",
+              describe: (entry) => {
+                const altitude = displayEntry(entry, { unit: "m" });
+                return `${altitude} marks the transition to a slower descent.`;
+              },
+            },
+            {
+              name: "MPC_LAND_ALT3",
+              label: "MPC_LAND_ALT3 — crawl start",
+              describe: (entry) => {
+                const altitude = displayEntry(entry, { unit: "m" });
+                return `${altitude} AGL begins the precision crawl to touchdown.`;
+              },
+            },
+            {
+              name: "MPC_LAND_SPEED",
+              label: "MPC_LAND_SPEED — nominal descend rate",
+              describe: (entry) => {
+                const speed = displayEntry(entry, { unit: "m/s" });
+                return `${speed} governs most of the landing slope.`;
+              },
+            },
+            {
+              name: "MPC_LAND_CRWL",
+              label: "MPC_LAND_CRWL — final crawl rate",
+              describe: (entry) => {
+                const speed = displayEntry(entry, { unit: "m/s" });
+                return `${speed} sets the near-touchdown descent rate.`;
+              },
+            },
+            {
+              name: "LNDMC_TRIG_TIME",
+              label: "LNDMC_TRIG_TIME — land detector hold",
+              describe: (entry) => {
+                const time = displayEntry(entry, { unit: "s" });
+                return `${time} of low motion confirm land detection.`;
+              },
+            },
+            {
+              name: "LNDMC_XY_VEL_MAX",
+              label: "LNDMC_XY_VEL_MAX — horizontal settle limit",
+              describe: (entry) => {
+                const velocity = displayEntry(entry, { unit: "m/s" });
+                return `${velocity} is the maximum XY velocity allowed for land detection.`;
+              },
+            },
+            {
+              name: "LNDMC_Z_VEL_MAX",
+              label: "LNDMC_Z_VEL_MAX — vertical settle limit",
+              describe: (entry) => {
+                const velocity = displayEntry(entry, { unit: "m/s" });
+                return `${velocity} is the vertical speed threshold.`;
+              },
+            },
+            {
+              name: "LNDMC_ROT_MAX",
+              label: "LNDMC_ROT_MAX — attitude settle limit",
+              describe: (entry) => {
+                const angle = displayEntry(entry, { unit: "°" });
+                return `${angle} ensures the vehicle stays within a modest bank before reporting landed.`;
+              },
+            },
+            {
+              name: "COM_DISARM_LAND",
+              label: "COM_DISARM_LAND — post-landing disarm",
+              describe: (entry) => {
+                const delay = displayEntry(entry, { unit: "s" });
+                return `${delay} waits after land detection before auto-disarm.`;
+              },
+            },
+            {
+              name: "COM_DISARM_PRFLT",
+              label: "COM_DISARM_PRFLT — preflight timeout",
+              describe: (entry) => {
+                const delay = displayEntry(entry, { unit: "s" });
+                return `${delay} of inactivity on the pad trigger an auto-disarm.`;
+              },
+            },
+            {
+              name: "COM_DISARM_MAN",
+              label: "COM_DISARM_MAN — manual disarm behavior",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                return `Mode ${current} requires a manual disarm command before the motors spool down after landing.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "flight-envelope",
+          title: "Flight Envelope, Rates & Attitude Control",
+          intro:
+            "Summarizes the translational/vertical speed caps and pitch/roll/yaw dynamics built into this PX4 stack.",
+          params: [
+            {
+              name: "MPC_XY_VEL_MAX",
+              label: "MPC_XY_VEL_MAX — horizontal speed cap",
+              describe: (entry) => {
+                const cap = displayEntry(entry, { unit: "m/s" });
+                return `${cap} is the hard limit for auto modes.`;
+              },
+            },
+            {
+              name: "MPC_VEL_MANUAL",
+              label: "MPC_VEL_MANUAL — manual speed request",
+              describe: (entry) => {
+                const limit = displayEntry(entry, { unit: "m/s" });
+                return `${limit} bounds pilot-requested velocity in Position mode.`;
+              },
+            },
+            {
+              name: "MPC_XY_CRUISE",
+              label: "MPC_XY_CRUISE — nominal mission cruise",
+              describe: (entry) => {
+                const cruise = displayEntry(entry, { unit: "m/s" });
+                return `${cruise} is the planner’s preferred cruise speed.`;
+              },
+            },
+            {
+              name: "MPC_ACC_HOR",
+              label: "MPC_ACC_HOR — horizontal acceleration",
+              describe: (entry) => {
+                const accel = displayEntry(entry, { unit: "m/s²" });
+                return `${accel} defines how aggressively the controller accelerates in XY.`;
+              },
+            },
+            {
+              name: "MPC_JERK_MAX",
+              label: "MPC_JERK_MAX — jerk limit",
+              describe: (entry) => {
+                const jerk = displayEntry(entry, { unit: "m/s³" });
+                  return `${jerk} keeps acceleration changes bounded.`;
+              },
+            },
+            {
+              name: "MPC_ACC_UP_MAX",
+              label: "MPC_ACC_UP_MAX — climb acceleration",
+              describe: (entry) => {
+                const accel = displayEntry(entry, { unit: "m/s²" });
+                return `${accel} limits upward acceleration.`;
+              },
+            },
+            {
+              name: "MPC_ACC_DOWN_MAX",
+              label: "MPC_ACC_DOWN_MAX — descent acceleration",
+              describe: (entry) => {
+                const accel = displayEntry(entry, { unit: "m/s²" });
+                return `${accel} bounds downward acceleration.`;
+              },
+            },
+            {
+              name: "MPC_Z_VEL_MAX_UP",
+              label: "MPC_Z_VEL_MAX_UP — climb rate",
+              describe: (entry) => {
+                const climb = displayEntry(entry, { unit: "m/s" });
+                return `${climb} is the fastest allowed climb.`;
+              },
+            },
+            {
+              name: "MPC_Z_VEL_MAX_DN",
+              label: "MPC_Z_VEL_MAX_DN — descent rate",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "m/s" });
+                return `${rate} is the hard stop for downward motion.`;
+              },
+            },
+            {
+              name: "MPC_Z_V_AUTO_UP",
+              label: "MPC_Z_V_AUTO_UP — auto climb rate",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "m/s" });
+                return `${rate} is the default climb rate for mission segments.`;
+              },
+            },
+            {
+              name: "MPC_Z_V_AUTO_DN",
+              label: "MPC_Z_V_AUTO_DN — auto descent rate",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "m/s" });
+                return `${rate} governs automated descents.`;
+              },
+            },
+            {
+              name: "MPC_TILTMAX_AIR",
+              label: "MPC_TILTMAX_AIR — airborne tilt",
+              describe: (entry) => {
+                const tilt = displayEntry(entry, { unit: "°" });
+                return `${tilt} is the maximum tilt while airborne. Landing mode uses its own tighter limit.`;
+              },
+            },
+            {
+              name: "MPC_TILTMAX_LND",
+              label: "MPC_TILTMAX_LND — landing tilt",
+              describe: (entry) => {
+                const tilt = displayEntry(entry, { unit: "°" });
+                return `${tilt} bounds bank angle once land mode engages.`;
+              },
+            },
+            {
+              name: "MPC_MAN_TILT_MAX",
+              label: "MPC_MAN_TILT_MAX — manual tilt cap",
+              describe: (entry) => {
+                const tilt = displayEntry(entry, { unit: "°" });
+                return `${tilt} caps manual pitch and roll deflection.`;
+              },
+            },
+            {
+              name: "MC_ROLLRATE_MAX",
+              label: "MC_ROLLRATE_MAX — roll rate limit",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "°/s" });
+                return `${rate} is the saturation point for roll rate controllers.`;
+              },
+            },
+            {
+              name: "MC_PITCHRATE_MAX",
+              label: "MC_PITCHRATE_MAX — pitch rate limit",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "°/s" });
+                return `${rate} mirrors the roll rate cap.`;
+              },
+            },
+            {
+              name: "MC_YAWRATE_MAX",
+              label: "MC_YAWRATE_MAX — yaw rate limit",
+              describe: (entry) => {
+                const rate = displayEntry(entry, { unit: "°/s" });
+                return `${rate} caps yaw spins.`;
+              },
+            },
+            {
+              name: "MC_YAW_WEIGHT",
+              label: "MC_YAW_WEIGHT — yaw authority",
+              describe: (entry) => {
+                const weight = displayEntry(entry);
+                return `${weight} weights yaw relative to roll and pitch in the attitude controller.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "gps-nav",
+          title: "GPS Redundancy & Navigation Health",
+          intro:
+            "Documents the dual-GPS setup, EKF requirements, and offsets so redundancy assumptions are explicit.",
+          params: [
+            {
+              name: "SENS_GPS_MASK",
+              label: "SENS_GPS_MASK — sensor blending mask",
+              describe: (entry) => {
+                const mask = displayEntry(entry);
+                return `${mask} enables blending of up to three GPS receivers.`;
+              },
+            },
+            {
+              name: "SENS_GPS_PRIME",
+              label: "SENS_GPS_PRIME — primary GPS index",
+              describe: (entry) => {
+                const prime = displayEntry(entry);
+                return `${prime} selects the primary GPS source.`;
+              },
+            },
+            {
+              name: "GPS_UBX_BAUD2",
+              label: "GPS_UBX_BAUD2 — port baud rate",
+              describe: (entry) => {
+                const baud = displayEntry(entry, { unit: "bps" });
+                return `${baud} keeps both receivers on a high-bandwidth link for low latency.`;
+              },
+            },
+            {
+              name: "GPS_UBX_DYNMODEL",
+              label: "GPS_UBX_DYNMODEL — dynamic model",
+              describe: (entry) => {
+                const model = displayEntry(entry);
+                return `${model} selects the Airborne 8 g model.`;
+              },
+            },
+            {
+              name: "EKF2_GPS_CHECK",
+              label: "EKF2_GPS_CHECK — health bitmask",
+              describe: (entry) => {
+                const mask = displayEntry(entry);
+                return `${mask} enables every EKF GPS health gate (HDOP, velocity, yaw, etc.).`;
+              },
+            },
+            {
+              name: "EKF2_REQ_GPS_H",
+              label: "EKF2_REQ_GPS_H — minimum height for GPS fusion",
+              describe: (entry) => {
+                const height = displayEntry(entry, { unit: "m" });
+                return `${height} requires a set amount of altitude measurement before the EKF trusts GPS height.`;
+              },
+            },
+            {
+              name: "EKF2_GPS_POS_Y",
+              label: "EKF2_GPS_POS_Y — GPS lateral offset",
+              describe: (entry) => {
+                const offset = displayEntry(entry, { unit: "m" });
+                return `${offset} accounts for the +7 cm lateral offset between the GPS mast and CG.`;
+              },
+            },
+            {
+              name: "EKF2_GPS_POS_Z",
+              label: "EKF2_GPS_POS_Z — GPS vertical offset",
+              describe: (entry) => {
+                const offset = displayEntry(entry, { unit: "m" });
+                return `${offset} captures the −15.24 cm vertical offset.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "preflight",
+          title: "Preflight Arming Gates & Checks",
+          intro:
+            "Lists every gate that must be satisfied before the autopilot allows arming, so pilots know the exact blockers.",
+          params: [
+            {
+              name: "COM_ARMABLE",
+              label: "COM_ARMABLE — arming master switch",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} keeps the aircraft disarmed until the field team clears it. Enabling the switch after checks complete allows arming while keeping it disabled protects staging areas.`;
+              },
+            },
+            {
+              name: "COM_ARM_SDCARD",
+              label: "COM_ARM_SDCARD — SD card enforcement",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} enforces SD-card presence. Turning it off would allow flights without logs.`;
+              },
+            },
+            {
+              name: "COM_ARM_IMU_ACC",
+              label: "COM_ARM_IMU_ACC — accelerometer consistency",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "m/s²" });
+                return `${threshold} bounds IMU mismatch before arming. Tightening it catches sensor issues sooner while loosening it tolerates more thermal drift.`;
+              },
+            },
+            {
+              name: "COM_ARM_IMU_GYR",
+              label: "COM_ARM_IMU_GYR — gyro consistency",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "rad/s" });
+                return `${threshold} is the maximum gyro disagreement. Lower values demand a quieter platform while higher values help in windy staging zones.`;
+              },
+            },
+            {
+              name: "COM_ARM_HFLT_CHK",
+              label: "COM_ARM_HFLT_CHK — health checks",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} mandates the high-level health checks (sensors, battery, GPS) before arming. Disabling it bypasses those checks and is reserved for lab builds.`;
+              },
+            },
+            {
+              name: "COM_ARM_BAT_MIN",
+              label: "COM_ARM_BAT_MIN — minimum battery",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "V" });
+                return `${threshold} controls the minimum battery voltage to allow arming. Setting an explicit pack voltage is recommended when standardizing on a single chemistry.`;
+              },
+            },
+            {
+              name: "COM_ARM_WO_GPS",
+              label: "COM_ARM_WO_GPS — GPS arming requirement",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} permits arming without GPS, which is handy for hangar tests. Disabling this permission forces GPS lock before arming, which is typical for outdoor operations.`;
+              },
+            },
+            {
+              name: "COM_ARM_MIS_REQ",
+              label: "COM_ARM_MIS_REQ — mission requirement",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} keeps mission uploads optional. Changing it to 1 would block arming until a mission is loaded, guaranteeing a contingency plan is present.`;
+              },
+            },
+            {
+              name: "COM_ARM_MAG_STR",
+              label: "COM_ARM_MAG_STR — magnetic field limit",
+              describe: (entry) => {
+                const limit = displayEntry(entry);
+                return `${limit} defines the strong magnetic field threshold during arming. Lowering it blocks arming near sources of interference while raising it tolerates more disturbance at the cost of heading accuracy.`;
+              },
+            },
+            {
+              name: "COM_ARM_CHK_ESCS",
+              label: "COM_ARM_CHK_ESCS — ESC calibration gate",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} disabled ESC pre-arm checks to speed lab work. Enabling it reintroduces the motor spin test before each arm.`;
+              },
+            },
+          ],
+        },
+        {
+          id: "attitude-failsafes",
+          title: "Attitude, Propulsion & Failure Detection",
+          intro:
+            "Captures the failure detector thresholds and actions so it’s clear how PX4 reacts to propulsion anomalies.",
+          params: [
+            {
+              name: "FD_ACT_EN",
+              label: "FD_ACT_EN — actuator failure detector",
+              describe: (entry) => {
+                const state = displayEntry(entry);
+                return `${state} keeps ESC current monitoring enabled. Turning it off would ignore motor dropouts while keeping it on ensures failsafes can trigger when current draw does not match throttle.`;
+              },
+            },
+            {
+              name: "FD_ACT_MOT_THR",
+              label: "FD_ACT_MOT_THR — throttle threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry);
+                return `${threshold} is the minimum throttle fraction before current monitoring starts. Raising it ignores low-thrust phases while lowering it catches failures even during hover.`;
+              },
+            },
+            {
+              name: "FD_ACT_MOT_TOUT",
+              label: "FD_ACT_MOT_TOUT — timeout",
+              describe: (entry) => {
+                const timeout = displayEntry(entry, { unit: "ms" });
+                return `${timeout} must pass before declaring an actuator failure. Shorter windows react faster while longer windows avoid false positives.`;
+              },
+            },
+            {
+              name: "COM_ACT_FAIL_ACT",
+              label: "COM_ACT_FAIL_ACT — actuator-failure action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "warning");
+                return `Mode ${current} issues a ${action} when the failure detector trips. More assertive modes command RTL or land immediately for conservative profiles.`;
+              },
+            },
+            {
+              name: "COM_IMB_PROP_ACT",
+              label: "COM_IMB_PROP_ACT — imbalanced prop action",
+              describe: (entry) => {
+                const current = displayEntry(entry);
+                const action = failsafeActionLabel(entry.value, "warning");
+                return `Mode ${current} only warns on prop imbalance. More aggressive options trigger RTL or land to protect the airframe once FD_IMB_PROP_THR is exceeded.`;
+              },
+            },
+            {
+              name: "FD_IMB_PROP_THR",
+              label: "FD_IMB_PROP_THR — imbalance threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry);
+                return `${threshold} is the vibration metric limit before the imbalance warning fires. Lowering it catches smaller prop issues while raising it filters nuisance trips.`;
+              },
+            },
+            {
+              name: "FD_FAIL_P",
+              label: "FD_FAIL_P — pitch failure threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "°" });
+                return `${threshold} pitch error triggers the attitude failure detector. Reducing it makes the vehicle bail sooner on anomalies while increasing it delays failsafes for aggressive maneuvers.`;
+              },
+            },
+            {
+              name: "FD_FAIL_P_TTRI",
+              label: "FD_FAIL_P_TTRI — pitch failure time",
+              describe: (entry) => {
+                const time = displayEntry(entry, { unit: "s" });
+                return `${time} must persist before the pitch failure is declared. Shortening it reacts quicker while lengthening it tolerates brief gusts.`;
+              },
+            },
+            {
+              name: "FD_FAIL_R",
+              label: "FD_FAIL_R — roll failure threshold",
+              describe: (entry) => {
+                const threshold = displayEntry(entry, { unit: "°" });
+                return `${threshold} handles roll excursions exactly like FD_FAIL_P does for pitch. Adjust both in tandem so the detector stays symmetric.`;
+              },
+            },
+            {
+              name: "FD_FAIL_R_TTRI",
+              label: "FD_FAIL_R_TTRI — roll failure time",
+              describe: (entry) => {
+                const time = displayEntry(entry, { unit: "s" });
+                return `${time} is the persistence requirement for roll failures. Matching the pitch timer keeps behavior predictable while shortening it makes roll failures respond even faster.`;
+              },
+            },
+          ],
+        },
+      ];
+
+      const dropzone = document.getElementById("dropzone");
+      const pickerBtn = document.getElementById("picker-btn");
+      const fileInput = document.getElementById("file-input");
+      const fileStatus = document.getElementById("file-status");
+      const resultStatus = document.getElementById("result-status");
+      const resultsEl = document.getElementById("results");
+      const rawDetails = document.getElementById("raw-details");
+      const rawPreview = document.getElementById("raw-preview");
+
+      pickerBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (event) => {
+        const file = event.target.files?.[0];
+        if (file) {
+          readParamsFile(file);
+        }
+      });
+
+      ["dragenter", "dragover"].forEach((eventName) => {
+        dropzone.addEventListener(eventName, (event) => {
+          event.preventDefault();
+          dropzone.classList.add("dragover");
+        });
+      });
+
+      ["dragleave", "drop"].forEach((eventName) => {
+        dropzone.addEventListener(eventName, (event) => {
+          event.preventDefault();
+          dropzone.classList.remove("dragover");
+        });
+      });
+
+      dropzone.addEventListener("drop", (event) => {
+        const file = event.dataTransfer?.files?.[0];
+        if (file) {
+          readParamsFile(file);
+        }
+      });
+
+      function readParamsFile(file) {
+        if (!file.name.endsWith(".params") && !file.name.endsWith(".txt")) {
+          fileStatus.textContent = "Please upload a .params file.";
+          return;
+        }
+
+        fileStatus.textContent = `Loading ${file.name}…`;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const content = reader.result?.toString() ?? "";
+          fileStatus.textContent = `${file.name} (${Math.round(file.size / 1024)} KB) loaded.`;
+          processContent(content);
+        };
+        reader.onerror = () => {
+          fileStatus.textContent = "Could not read that file.";
+        };
+        reader.readAsText(file);
+      }
+
+      function processContent(content) {
+        if (!content.trim()) {
+          resultStatus.textContent = "File was empty.";
+          resultsEl.innerHTML = "";
+          rawDetails.hidden = true;
+          return;
+        }
+
+        rawPreview.textContent = content.trim();
+        rawDetails.hidden = false;
+
+        const paramTable = parseParamsTable(content);
+        const sections = buildSections(paramTable);
+
+        if (!sections.length) {
+          resultStatus.textContent = "No tracked parameters were found. Extend SECTION_DEFS to cover what you need.";
+          resultsEl.innerHTML = "";
+          return;
+        }
+
+        const totalParams = sections.reduce((count, section) => count + section.items.length, 0);
+        resultStatus.textContent = `Surfaced ${totalParams} parameter${totalParams === 1 ? "" : "s"} across ${sections.length} section${sections.length === 1 ? "" : "s"}.`;
+        resultsEl.innerHTML = sections
+          .map(
+            (section) => `
+            <section data-section="${section.id}">
+              <p style="margin-top:2rem;"></p>
+              <p><mark><strong>${section.title}</strong></mark></p>
+              ${section.items
+                .map(
+                  (item) => `
+                  <div data-param="${item.id}">
+                    <p><strong>${item.label}</strong></p>
+                    <p>${item.body}</p>
+                  </div>`
+                )
+                .join("")}
+            </section>`
+          )
+          .join("");
+      }
+
+      function parseParamsTable(content) {
+        const map = new Map();
+        const lines = content.split(/\r?\n/);
+
+        lines.forEach((line) => {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) {
+            return;
+          }
+
+          const columns = trimmed.split(/\s+/);
+          if (columns.length < 4) {
+            return;
+          }
+
+          const [vehicleId, componentId, name, value, type = ""] = columns;
+          map.set(name, { vehicleId, componentId, name, value, type });
+        });
+
+        return map;
+      }
+
+      function buildSections(paramTable) {
+        const ctx = createDescribeContext(paramTable);
+        return SECTION_DEFS.map((section) => {
+          const items = section.params
+            .map((param) => {
+              const entry = paramTable.get(param.name);
+              if (!entry) {
+                return null;
+              }
+
+              return {
+                id: param.name,
+                label: param.label ?? param.name,
+                body: param.describe(entry, ctx),
+              };
+            })
+            .filter(Boolean);
+
+          if (!items.length) {
+            return null;
+          }
+
+          return {
+            ...section,
+            items,
+          };
+        }).filter(Boolean);
+      }
+
+      function createDescribeContext(paramTable) {
+        return {
+          table: paramTable,
+          entry: (name) => paramTable.get(name) ?? null,
+          value: (name, options) => {
+            const entry = paramTable.get(name);
+            return entry ? formatDisplay(entry.value, options) : null;
+          },
+          number: (name) => {
+            const entry = paramTable.get(name);
+            return entry ? Number(entry.value) : null;
+          },
+        };
+      }
+
+      function displayEntry(entry, options) {
+        return formatDisplay(entry.value, options);
+      }
+
+      function formatDisplay(value, options = {}) {
+        if (options.percent) {
+          const decimals = Object.prototype.hasOwnProperty.call(options, "decimals") ? options.decimals : 0;
+          return highlight(asPercent(value, decimals));
+        }
+
+        const base = formatValue(value);
+        const suffix = options.unit ? ` ${options.unit}` : "";
+        return highlight(`${base}${suffix}`);
+      }
+
+      function highlight(text) {
+        return `<u>${text}</u>`;
+      }
+
+      function formatValue(raw) {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) {
+          return raw.trim();
+        }
+
+        if (Number.isInteger(num)) {
+          return num.toString();
+        }
+
+        const abs = Math.abs(num);
+        if (abs !== 0 && (abs < 0.001 || abs >= 10000)) {
+          return num.toExponential(2);
+        }
+
+        return Number.parseFloat(num.toFixed(3)).toString();
+      }
+
+      function asPercent(raw, decimals = 0) {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) {
+          return raw.toString();
+        }
+
+        const power = Math.pow(10, decimals);
+        return `${Math.round(num * 100 * power) / power}%`;
+      }
+
+      function failsafeActionLabel(value, defaultLabel = "warning") {
+        const numericValue = Number(value);
+        const map = {
+          0: "Disabled / notify only",
+          1: "Warning only",
+          2: "Return-to-launch",
+          3: "Land at current location",
+          4: "Terminate",
+        };
+        return Object.prototype.hasOwnProperty.call(map, numericValue) ? map[numericValue] : defaultLabel;
+      }
+    </script>
+  </body>
+</html>
